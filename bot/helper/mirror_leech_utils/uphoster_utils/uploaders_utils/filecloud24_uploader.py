@@ -128,7 +128,7 @@ class FileCloud24Upload(BaseUpload):
                 body.get("detail") if isinstance(body, dict) else None
             ) or f"HTTP {status}"
             try:
-                retry_after = int(retry_header or 0)
+                retry_after = max(int(retry_header or 0), 0)
             except ValueError:
                 retry_after = 0
             busy = isinstance(body, dict) and body.get("busy") is True
