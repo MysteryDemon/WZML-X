@@ -20,12 +20,13 @@ LOGGER = getLogger(__name__)
 def filen_credentials(user_dict):
     if user_dict.get("FILEN_EMAIL"):
         source = user_dict.get
+        folder = user_dict.get("FILEN_FOLDER") or ""
     else:
 
         def source(key):
             return getattr(Config, key, "")
 
-    folder = user_dict.get("FILEN_FOLDER") or Config.FILEN_FOLDER or ""
+        folder = user_dict.get("FILEN_FOLDER") or Config.FILEN_FOLDER or ""
     return (
         source("FILEN_EMAIL") or "",
         source("FILEN_PASSWORD") or "",
@@ -50,8 +51,13 @@ class FilenUpload(BaseUpload):
         )
         return self._api_key
 
+    def _check_cancelled(self):
+        if self.listener.is_cancelled:
+            raise Exception("Filen upload has been cancelled!")
+
     async def _obscure(self, value):
-        proc = await create_subprocess_exec(
+        self._check_cancelled()
+        self._proc = await create_subprocess_exec(
             BinConfig.RCLONE_NAME,
             "obscure",
             "-",
@@ -59,8 +65,11 @@ class FilenUpload(BaseUpload):
             stdout=PIPE,
             stderr=PIPE,
         )
-        stdout, stderr = await proc.communicate(value.encode())
-        if proc.returncode != 0:
+        stdout, stderr = await self._proc.communicate(value.encode())
+        code = self._proc.returncode
+        self._proc = None
+        self._check_cancelled()
+        if code != 0:
             raise Exception(f"rclone obscure failed: {stderr.decode().strip()}")
         return stdout.decode().strip()
 
@@ -72,12 +81,10 @@ class FilenUpload(BaseUpload):
             )
 
     def _dest_path(self, is_dir):
-        parts = [self._folder, self.folder_name.strip("/")]
-        base = "/".join(p for p in parts if p)
-        if is_dir:
-            name = ospath.basename(self._path.rstrip("/"))
-            return f"{base}/{name}" if base else name
-        return base
+        if not is_dir:
+            return self._folder
+        name = ospath.basename(self._path.rstrip("/"))
+        return f"{self._folder}/{name}" if self._folder else name
 
     async def _run_rclone(self, dest):
         env = {
@@ -104,9 +111,12 @@ class FilenUpload(BaseUpload):
             "--low-level-retries",
             "10",
         ]
+        self._check_cancelled()
         self._proc = await create_subprocess_exec(
             *cmd, stdout=DEVNULL, stderr=PIPE, env=env, limit=4 * 1024 * 1024
         )
+        if self.listener.is_cancelled:
+            self._proc.kill()
         errors = []
         while line := await self._proc.stderr.readline():
             try:
@@ -163,6 +173,7 @@ class FilenUpload(BaseUpload):
         )
 
     async def cancel_task(self):
+        self.listener.is_cancelled = True
         if self._proc and self._proc.returncode is None:
             with suppress(Exception):
                 self._proc.kill()

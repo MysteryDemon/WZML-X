@@ -827,9 +827,11 @@ async def get_user_settings(from_user, stype="main"):
             fn_status = "✓ Owner's Account"
         else:
             fn_status = "❌ Not Configured"
-        fn_folder = (
-            user_dict.get("FILEN_FOLDER") or Config.FILEN_FOLDER or "None (Root)"
+        from ..helper.mirror_leech_utils.uphoster_utils.uploaders_utils.filen_uploader import (
+            filen_credentials,
         )
+
+        fn_folder = filen_credentials(user_dict)[3] or "None (Root)"
         text = f"""⌬ <b>Filen Settings :</b>
 ┟ <b>Name</b> → {user_name}
 ┃

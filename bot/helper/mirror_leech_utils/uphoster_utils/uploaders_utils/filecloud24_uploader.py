@@ -1,12 +1,13 @@
+from asyncio import CancelledError, ensure_future, sleep
 from asyncio import TimeoutError as AsyncTimeoutError
-from asyncio import sleep
+from html import escape
 from logging import getLogger
 from os import path as ospath
 from os import walk as oswalk
 
 from aiofiles import open as aiopen
 from aiofiles.os import path as aiopath
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientConnectorError, ClientError, ClientSession, ClientTimeout
 
 from bot.helper.ext_utils.bot_utils import sync_to_async
 from bot.helper.ext_utils.status_utils import get_readable_file_size
@@ -19,7 +20,7 @@ LOGGER = getLogger(__name__)
 MAX_BUSY_WAIT = 1800
 MAX_RATE_WAIT = 300
 NETWORK_RETRIES = 3
-SEND_STEP = 1024 * 1024
+SEND_STEP = 256 * 1024
 
 
 class FileCloud24Upload(BaseUpload):
@@ -33,6 +34,7 @@ class FileCloud24Upload(BaseUpload):
         self._folder = None
         self._done_bytes = 0
         self._chunk_sent = 0
+        self._active = None
 
     def _resolve_token(self):
         return ""
@@ -52,21 +54,46 @@ class FileCloud24Upload(BaseUpload):
         if self.listener.is_cancelled:
             raise Exception("FileCloud24 upload has been cancelled!")
 
+    async def _wait(self, seconds):
+        while seconds > 0:
+            self._check_cancelled()
+            step = min(1, seconds)
+            await sleep(step)
+            seconds -= step
+        self._check_cancelled()
+
     def _chunk_body(self, chunk):
         async def sender():
             view = memoryview(chunk)
             for start in range(0, len(view), SEND_STEP):
+                self._check_cancelled()
                 piece = view[start : start + SEND_STEP]
                 yield bytes(piece)
                 self._chunk_sent += len(piece)
 
         return sender()
 
-    async def _request(self, method, path, json=None, chunk=None, headers=None):
+    async def _send(self, method, path, json, data, headers):
+        async with self._session.request(
+            method,
+            f"{self.BASE_URL}{path}",
+            json=json,
+            data=data,
+            headers=headers,
+        ) as resp:
+            try:
+                body = await resp.json(content_type=None)
+            except Exception:
+                body = {"detail": (await resp.text())[:300]}
+            return resp.status, body, resp.headers.get("Retry-After")
+
+    async def _request(
+        self, method, path, json=None, chunk=None, headers=None, repeatable=True
+    ):
         headers = dict(headers or {})
         headers.setdefault("Accept", "application/json")
         network_tries = 0
-        busy_waited = 0
+        waited = 0
         while True:
             self._check_cancelled()
             data = None
@@ -75,54 +102,60 @@ class FileCloud24Upload(BaseUpload):
                 data = self._chunk_body(chunk)
                 headers["Content-Type"] = "application/octet-stream"
                 headers["Content-Length"] = str(len(chunk))
+            self._active = ensure_future(
+                self._send(method, path, json, data, headers)
+            )
             try:
-                async with self._session.request(
-                    method,
-                    f"{self.BASE_URL}{path}",
-                    json=json,
-                    data=data,
-                    headers=headers,
-                ) as resp:
-                    try:
-                        body = await resp.json(content_type=None)
-                    except Exception:
-                        body = {"detail": (await resp.text())[:300]}
-                    if 200 <= resp.status < 300:
-                        return body if isinstance(body, dict) else {}
-                    detail = (
-                        body.get("detail") if isinstance(body, dict) else None
-                    ) or f"HTTP {resp.status}"
-                    try:
-                        retry_after = int(resp.headers.get("Retry-After") or 0)
-                    except ValueError:
-                        retry_after = 0
-                    busy = isinstance(body, dict) and body.get("busy") is True
+                status, body, retry_header = await self._active
+            except CancelledError:
+                self._check_cancelled()
+                raise
             except (ClientError, AsyncTimeoutError) as err:
-                if network_tries >= NETWORK_RETRIES:
+                self._check_cancelled()
+                if network_tries >= NETWORK_RETRIES or not (
+                    repeatable or isinstance(err, ClientConnectorError)
+                ):
                     raise Exception(f"FileCloud24 network error: {err}") from err
-                await sleep(2**network_tries)
+                await self._wait(2**network_tries)
                 network_tries += 1
                 continue
+            finally:
+                self._active = None
 
-            if busy or resp.status == 503:
+            if 200 <= status < 300:
+                return body if isinstance(body, dict) else {}
+            detail = (
+                body.get("detail") if isinstance(body, dict) else None
+            ) or f"HTTP {status}"
+            try:
+                retry_after = int(retry_header or 0)
+            except ValueError:
+                retry_after = 0
+            busy = isinstance(body, dict) and body.get("busy") is True
+
+            if busy or status == 503:
                 wait = retry_after or 5
-                if busy_waited + wait > MAX_BUSY_WAIT:
+            elif status == 429 and 0 < retry_after <= MAX_RATE_WAIT:
+                wait = retry_after
+            else:
+                wait = 0
+            if wait:
+                if waited + wait > MAX_BUSY_WAIT:
                     raise Exception(
-                        f"FileCloud24 stayed busy for {busy_waited}s: {detail}"
+                        f"FileCloud24 still refusing after {waited}s: {detail}"
                     )
-                LOGGER.info(f"FileCloud24 busy, retrying in {wait}s")
-                await sleep(wait)
-                busy_waited += wait
+                LOGGER.info(
+                    f"FileCloud24 {'busy' if status != 429 else 'rate limited'}"
+                    f", retrying in {wait}s"
+                )
+                await self._wait(wait)
+                waited += wait
                 continue
-            if resp.status == 429 and 0 < retry_after <= MAX_RATE_WAIT:
-                LOGGER.info(f"FileCloud24 rate limited, retrying in {retry_after}s")
-                await sleep(retry_after)
-                continue
-            if resp.status >= 500 and network_tries < NETWORK_RETRIES:
-                await sleep(2**network_tries)
+            if status >= 500 and repeatable and network_tries < NETWORK_RETRIES:
+                await self._wait(2**network_tries)
                 network_tries += 1
                 continue
-            raise Exception(f"FileCloud24 error ({resp.status}): {detail}")
+            raise Exception(f"FileCloud24 error ({status}): {detail}")
 
     async def _load_limits(self):
         try:
@@ -160,7 +193,9 @@ class FileCloud24Upload(BaseUpload):
             body["folder_id"] = self._folder["id"]
             body["folder_path"] = folder_path
             headers = {"X-Folder-Token": self._folder["token"], "X-Cloud-Request": "1"}
-        start = await self._request("POST", "/api/v2/uploads", json=body, headers=headers)
+        start = await self._request(
+            "POST", "/api/v2/uploads", json=body, headers=headers, repeatable=False
+        )
 
         upload_id = start["upload_id"]
         token_header = {"X-Upload-Token": start["upload_token"]}
@@ -202,6 +237,7 @@ class FileCloud24Upload(BaseUpload):
                 "/api/v2/folders",
                 json={"name": name},
                 headers={"X-Cloud-Request": "1"},
+                repeatable=False,
             )
             return {
                 "id": folder["folder_id"],
@@ -247,7 +283,7 @@ class FileCloud24Upload(BaseUpload):
 
     async def _make_telegraph_page(self, links):
         content = "".join(
-            f'<p>{i}. <a href="{url}">{name}</a></p>'
+            f'<p>{i}. <a href="{escape(url, quote=True)}">{escape(name)}</a></p>'
             for i, (name, url) in enumerate(links, 1)
         )
         page = await telegraph.create_page(title=self.listener.name, content=content)
@@ -284,3 +320,9 @@ class FileCloud24Upload(BaseUpload):
             mime_type,
             dir_id="",
         )
+
+    async def cancel_task(self):
+        self.listener.is_cancelled = True
+        if self._active and not self._active.done():
+            self._active.cancel()
+        await super().cancel_task()
