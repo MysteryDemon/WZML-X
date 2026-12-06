@@ -7,9 +7,6 @@ from bot.helper.mirror_leech_utils.uphoster_utils.uploaders_utils.devuploads_upl
 from bot.helper.mirror_leech_utils.uphoster_utils.uploaders_utils.filecloud24_uploader import (
     FileCloud24Upload,
 )
-from bot.helper.mirror_leech_utils.uphoster_utils.uploaders_utils.filen_uploader import (
-    FilenUpload,
-)
 from bot.helper.mirror_leech_utils.uphoster_utils.uploaders_utils.vikingfile_uploader import (
     VikingFileUpload,
 )
@@ -34,7 +31,6 @@ SERVICE_MAP = {
     "devuploads": DevUploadsUpload,
     "vikingfile": VikingFileUpload,
     "filecloud24": FileCloud24Upload,
-    "filen": FilenUpload,
 }
 
 

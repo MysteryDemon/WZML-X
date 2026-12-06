@@ -567,14 +567,9 @@ class TaskListener(TaskConfig):
                         multi_link_msg += (
                             f"{service_label(service)}: Error - {result['error']}\n"
                         )
-                    elif (result.get("link") or "").startswith(("http://", "https://")):
+                    elif result.get("link"):
                         multi_links.append(
                             (f"{service_label(service)} Link", result["link"])
-                        )
-                    elif result.get("link"):
-                        multi_link_msg += (
-                            f"{service_label(service)}: "
-                            f"<code>{escape(result['link'])}</code>\n"
                         )
                 multi_link_msg = multi_link_msg.strip()
                 link = None
