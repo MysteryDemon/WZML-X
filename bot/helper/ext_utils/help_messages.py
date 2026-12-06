@@ -231,6 +231,23 @@ seed = """<b>Bittorrent seed</b>: -d
 To specify ratio and seed time add -d ratio:time.
 Example: -d 0.7:10 (ratio and time) or -d 0.7 (only ratio) or -d :10 (only time) where time in minutes"""
 
+stream_leech = """<b>Smart Leech</b>: -sl
+
+/qbleech magnet -sl
+Downloads one file of the torrent at a time, so big
+torrents can be leeched on a small disk.
+
+Pick files by number:
+-sl list: show the numbered file list, nothing is downloaded
+-sl 13: only file 13
+-sl 11-: from file 11 to the end
+-sl 5-9: files 5 to 9
+-sl 1,4,7: files 1, 4 and 7
+
+Only for qBittorrent leech. Can't be used with -s -d -z -e -j -m -ff
+-meta -ca -cv -sv -ss -ns -ad -seedr -yt.
+Name swap and metadata from your settings are skipped in this mode."""
+
 zip_arg = """<b>Zip</b>: -z password
 
 /cmd link -z (zip)
@@ -401,6 +418,7 @@ MIRROR_HELP_DICT = {
     "Extract/Zip": extract_zip,
     "Select-Files": "<b>Bittorrent/JDownloader/Sabnzbd File Selection</b>: -s\n\n/cmd link -s or by replying to file/link",
     "Torrent-Seed": seed,
+    "Smart-Leech": stream_leech,
     "Multi-Link": multi_link,
     "Same-Directory": same_dir,
     "Thumb": thumb,

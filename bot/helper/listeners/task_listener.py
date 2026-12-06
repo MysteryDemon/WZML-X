@@ -740,12 +740,13 @@ class TaskListener(TaskConfig):
         if self.thumb and await aiopath.exists(self.thumb):
             await remove(self.thumb)
 
-    async def on_upload_error(self, error):
+    async def on_upload_error(self, error, notify=True):
         async with task_dict_lock:
             if self.mid in task_dict:
                 del task_dict[self.mid]
             count = len(task_dict)
-        await send_message(self.message, f"{self.tag} {escape(str(error))}")
+        if notify:
+            await send_message(self.message, f"{self.tag} {escape(str(error))}")
         await delete_links(self.message)
         if count == 0:
             await self.clean()
