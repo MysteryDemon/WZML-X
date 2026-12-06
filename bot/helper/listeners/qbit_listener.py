@@ -73,7 +73,9 @@ async def _stop_duplicate(tor):
 @new_task
 async def _size_check(tor, tag):
     if task := await get_task_by_gid(tor.hash[:12]):
-        if task.listener.select and not task.listener.files_selected:
+        if (task.listener.select and not task.listener.files_selected) or (
+            task.listener.stream_leech and not task.listener.stream
+        ):
             if tag in qb_torrents:
                 qb_torrents[tag]["size_check"] = False
             return

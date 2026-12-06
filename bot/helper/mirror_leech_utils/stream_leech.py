@@ -149,6 +149,7 @@ class StreamLeech:
         self.upload_start = 0
         self._busy = False
         self._closed = False
+        self._finishing = False
 
     @property
     def qb(self):
@@ -232,6 +233,7 @@ class StreamLeech:
         self.files = chosen
         self.total_size = sum(f.size for f in chosen)
         self.max_size = max(f.size for f in chosen)
+        await self._check_space(chosen[0].size)
         first = chosen[0].index
         if info.state not in STOPPED:
             await self.qb.torrents.stop([self.hash])
@@ -389,19 +391,23 @@ class StreamLeech:
 
     async def _complete(self):
         self._closed = True
-        await self._remove_torrent()
-        async with queue_dict_lock:
-            if self.listener.mid in non_queued_dl:
-                non_queued_dl.remove(self.listener.mid)
-        await start_from_queued()
-        self.listener.size = self.total_size
-        self.listener.clear()
-        LOGGER.info(f"Smart leech finished: {self.listener.name}")
+        self._finishing = True
         try:
+            await self._remove_torrent()
+            async with queue_dict_lock:
+                if self.listener.mid in non_queued_dl:
+                    non_queued_dl.remove(self.listener.mid)
+            await start_from_queued()
+            self.listener.size = self.total_size
+            self.listener.clear()
+            LOGGER.info(f"Smart leech finished: {self.listener.name}")
             await self.uploader.finish([])
         except Exception as e:
-            LOGGER.error(f"Smart leech finish failed: {e}", exc_info=True)
-            await self.listener.on_upload_error(f"Post-upload failure: {e}")
+            if not self.listener.is_cancelled:
+                LOGGER.error(f"Smart leech finish failed: {e}", exc_info=True)
+                await self.listener.on_upload_error(f"Post-upload failure: {e}")
+        finally:
+            self._finishing = False
 
     async def fail(self, error):
         if self._closed:
@@ -414,6 +420,11 @@ class StreamLeech:
             await self.listener.on_download_error(error)
 
     async def cancel(self, msg):
+        if self._finishing:
+            if not self.listener.is_cancelled and not self.uploader.finalized:
+                self.listener.is_cancelled = True
+                await self.listener.on_upload_error(msg)
+            return
         self.listener.is_cancelled = True
         if self._closed:
             return

@@ -68,6 +68,7 @@ class TelegramUploader:
         self._error = ""
         self._upload_seq = []
         self._msg_to_seq = {}
+        self.finalized = False
 
     async def _user_settings(self):
         settings_map = {
@@ -564,6 +565,7 @@ class TelegramUploader:
             }
         if self._listener.is_cancelled:
             return
+        self.finalized = True
         if self._total_files == 0:
             await self._listener.on_upload_error(
                 "No files to upload. In case you have filled EXCLUDED_EXTENSIONS, then check if all files have those extensions or not."

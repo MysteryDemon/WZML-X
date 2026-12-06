@@ -234,8 +234,7 @@ Example: -d 0.7:10 (ratio and time) or -d 0.7 (only ratio) or -d :10 (only time)
 stream_leech = """<b>Smart Leech</b>: -sl
 
 /qbleech magnet -sl
-Downloads one file of the torrent at a time, so big
-torrents can be leeched on a small disk.
+Downloads all files
 
 Pick files by number:
 -sl list: show the numbered file list, nothing is downloaded
@@ -245,8 +244,7 @@ Pick files by number:
 -sl 1,4,7: files 1, 4 and 7
 
 Only for qBittorrent leech. Can't be used with -s -d -z -e -j -m -ff
--meta -ca -cv -sv -ss -ns -ad -seedr -yt.
-Name swap and metadata from your settings are skipped in this mode."""
+-meta -ca -cv -sv -ss -ns -ad -seedr -yt."""
 
 zip_arg = """<b>Zip</b>: -z password
 

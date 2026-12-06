@@ -148,6 +148,8 @@ async def add_qb_torrent(listener, path, ratio, seed_time):
                 return
             if ready:
                 async with task_dict_lock:
+                    if listener.is_cancelled:
+                        return
                     task_dict[listener.mid] = StreamLeechStatus(
                         listener, stream, queued=add_to_queue
                     )
