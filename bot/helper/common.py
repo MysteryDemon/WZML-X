@@ -142,6 +142,7 @@ class TaskConfig:
         self.join = False
         self.stream_leech = False
         self.stream_pick = None
+        self.stream_batch = 1
         self.stream = None
         self.private_link = False
         self.stop_duplicate = False

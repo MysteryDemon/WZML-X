@@ -55,8 +55,10 @@ from ..helper.mirror_leech_utils.download_utils.mega_download import add_mega_do
 from ..helper.mirror_leech_utils.download_utils.nzb_downloader import add_nzb
 from ..helper.mirror_leech_utils.download_utils.qbit_download import add_qb_torrent
 from ..helper.mirror_leech_utils.stream_leech import (
+    STREAM_BATCH_USAGE,
     STREAM_BLOCKED_ARGS,
     STREAM_PICK_USAGE,
+    parse_stream_batch,
     parse_stream_pick,
     stream_list_page,
     stream_lists,
@@ -165,6 +167,7 @@ class Mirror(TaskListener):
             "-yt": False,
             "-seedr": False,
             "-sl": False,
+            "-sb": 0,
             "-i": 0,
             "-sp": 0,
             "link": "",
@@ -210,6 +213,11 @@ class Mirror(TaskListener):
             await send_message(self.message, "FFmpeg commands are currently disabled.")
             return
 
+        sb_given = bool(args["-sb"]) or "-sb" in input_list[1:]
+        if sb_given and not args["-sl"]:
+            await send_message(self.message, "-sb only works together with -sl.")
+            return
+
         if args["-sl"]:
             if not (self.is_qbit and self.is_leech):
                 await send_message(
@@ -228,6 +236,12 @@ class Mirror(TaskListener):
             except ValueError:
                 await send_message(self.message, STREAM_PICK_USAGE)
                 return
+            if sb_given:
+                try:
+                    self.stream_batch = parse_stream_batch(args["-sb"])
+                except ValueError:
+                    await send_message(self.message, STREAM_BATCH_USAGE)
+                    return
 
         self.select = args["-s"]
         self.seed = args["-d"]

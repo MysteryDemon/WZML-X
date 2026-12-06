@@ -60,6 +60,10 @@ STREAM_PICK_USAGE = (
     "<code>-sl 5-9</code> files 5 to 9\n"
     "<code>-sl 1,4,7</code> files 1, 4 and 7"
 )
+STREAM_BATCH_USAGE = (
+    "Invalid -sb value. Use a whole number of 1 or more, "
+    "like <code>-sb 2</code> for 2 files at a time."
+)
 
 
 LIST_PAGE_SIZE = 20
@@ -95,6 +99,29 @@ def parse_stream_pick(value):
     if not ranges:
         raise ValueError(value)
     return ranges
+
+
+def parse_stream_batch(value):
+    batch = int(str(value).strip())
+    if batch < 1:
+        raise ValueError(value)
+    return batch
+
+
+def _group_name(group):
+    name = ospath.basename(group[0].name)
+    if len(group) > 1:
+        name += f" (+{len(group) - 1} more)"
+    return name
+
+
+def _group_numbers(group):
+    first, last = group[0].number, group[-1].number
+    if len(group) == 1:
+        return first
+    if last - first == len(group) - 1:
+        return f"{first}-{last}"
+    return ",".join(str(f.number) for f in group)
 
 
 def _short_name(name, limit=120):
@@ -138,6 +165,7 @@ class StreamLeech:
         self.hash = ext_hash
         self.tag = f"{listener.mid}"
         self.files = []
+        self.groups = []
         self.file_count = 0
         self.pos = 0
         self.total_size = 0
@@ -157,7 +185,7 @@ class StreamLeech:
 
     @property
     def current(self):
-        return self.files[self.pos]
+        return self.groups[self.pos]
 
     async def _info(self):
         info = await self.qb.torrents.info(hashes=[self.hash])
@@ -180,11 +208,16 @@ class StreamLeech:
             await sleep(0.3)
 
     def _set_sub(self):
-        current = self.current
-        self.listener.subname = ospath.basename(current.name)
-        self.listener.subsize = current.size
+        group = self.current
+        self.listener.subname = _group_name(group)
+        self.listener.subsize = sum(f.size for f in group)
         self.listener.files_to_proceed = range(self.file_count)
-        self.listener.proceed_count = current.number
+        self.listener.proceed_count = _group_numbers(group)
+
+    def _set_file(self, file):
+        self.listener.subname = ospath.basename(file.name)
+        self.listener.subsize = file.size
+        self.listener.proceed_count = file.number
 
     async def prepare(self):
         while True:
@@ -230,22 +263,25 @@ class StreamLeech:
             return False
         else:
             chosen = numbered
+        batch = self.listener.stream_batch
         self.files = chosen
+        self.groups = [chosen[i : i + batch] for i in range(0, len(chosen), batch)]
         self.total_size = sum(f.size for f in chosen)
-        self.max_size = max(f.size for f in chosen)
-        await self._check_space(chosen[0].size)
-        first = chosen[0].index
+        self.max_size = max(sum(f.size for f in group) for group in self.groups)
+        await self._check_space(self.groups[0])
+        first = [f.index for f in self.groups[0]]
         if info.state not in STOPPED:
             await self.qb.torrents.stop([self.hash])
-        others = [f.index for f in files if f.index != first]
-        await self.qb.torrents.file_prio(self.hash, others, 0)
-        await self.qb.torrents.file_prio(self.hash, [first], 1)
+        if others := [f.index for f in files if f.index not in first]:
+            await self.qb.torrents.file_prio(self.hash, others, 0)
+        await self.qb.torrents.file_prio(self.hash, first, 1)
         self.listener.stream = self
         self.listener.size = self.total_size
         self._set_sub()
         LOGGER.info(
             f"Smart leech: {self.listener.name} - {len(chosen)} of "
-            f"{self.file_count} files, {get_readable_file_size(self.total_size)}"
+            f"{self.file_count} files, {get_readable_file_size(self.total_size)}, "
+            f"{batch} at a time"
         )
         return True
 
@@ -296,22 +332,24 @@ class StreamLeech:
                 qb_torrents[self.tag]["stalled_time"] = time()
 
     async def _process_current(self):
-        index, name, size, _ = self.current
+        group = self.current
         files = {f.index: f for f in await self.qb.torrents.files(self.hash)}
-        if index not in files or files[index].progress < 1:
+        if any(f.index not in files or files[f.index].progress < 1 for f in group):
             await self._reset_listener_flags()
             return
         self.phase = "release"
         await self.qb.torrents.stop([self.hash])
         info = await self._wait_state(lambda s: s in STOPPED, 120, "stopping")
-        path = ospath.join(info.save_path, name)
-        await self._upload(path, size)
-        if self.listener.is_cancelled:
-            return
-        if await aiopath.exists(path):
-            await remove(path)
+        for file in group:
+            path = ospath.join(info.save_path, file.name)
+            self._set_file(file)
+            await self._upload(path, file.size)
+            if self.listener.is_cancelled:
+                return
+            if await aiopath.exists(path):
+                await remove(path)
         self.pos += 1
-        if self.pos >= len(self.files):
+        if self.pos >= len(self.groups):
             await self._complete()
             return
         await self._start_next()
@@ -340,21 +378,24 @@ class StreamLeech:
         self.upload_start = time()
         await self.uploader.upload_files(dirpath, names)
 
-    async def _check_space(self, size):
+    async def _check_space(self, group):
+        split_size = self.listener.split_size
+        need = sum(f.size for f in group) + max(
+            (f.size for f in group if f.size > split_size), default=0
+        )
         threshold = (Config.STORAGE_LIMIT or 0) * 1024**3
-        if not await check_storage_threshold(
-            size, threshold, size > self.listener.split_size
-        ):
+        if not await check_storage_threshold(need, threshold):
             raise ValueError(
-                f"Not enough free space for {ospath.basename(self.current.name)} "
-                f"({get_readable_file_size(size)})"
+                f"Not enough free space for {_group_name(group)}, "
+                f"needs {get_readable_file_size(need)} free"
             )
 
     async def _start_next(self):
-        current = self.current
-        await self._check_space(current.size)
-        await self.qb.torrents.file_prio(self.hash, [self.files[self.pos - 1].index], 0)
-        await self.qb.torrents.file_prio(self.hash, [current.index], 1)
+        group = self.current
+        await self._check_space(group)
+        previous = [f.index for f in self.groups[self.pos - 1]]
+        await self.qb.torrents.file_prio(self.hash, previous, 0)
+        await self.qb.torrents.file_prio(self.hash, [f.index for f in group], 1)
         await self.qb.torrents.recheck([self.hash])
         await self._wait_state(lambda s: s in CHECKING, 3)
         for _ in range(5):

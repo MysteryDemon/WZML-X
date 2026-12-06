@@ -243,6 +243,9 @@ Pick files by number:
 -sl 5-9: files 5 to 9
 -sl 1,4,7: files 1, 4 and 7
 
+Files at a time:
+-sb 2: download 2 files at a time, then upload them (default 1)
+
 Only for qBittorrent leech. Can't be used with -s -d -z -e -j -m -ff
 -meta -ca -cv -sv -ss -ns -ad -seedr -yt."""
 
